@@ -20,7 +20,7 @@ spec:
       containers:
       - name: api
         image: localhost:32000/appointment-guardian-backend:latest
-        imagePullPolicy: IfNotPresent
+        imagePullPolicy: Always
         workingDir: /app
         command: ["node_modules/.bin/tsx", "src/server.ts"]
         ports:

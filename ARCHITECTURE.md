@@ -30,6 +30,7 @@ Appointment Guardian is an **agentic** NHS outpatient appointment recovery syste
 The system is a proving ground for the **JigsawFlux Plan → Execute → Adapt → Follow-up → Autonomous** loop in a data-rich NHS context before the same pattern is applied in lower-infrastructure humanitarian settings.
 
 **Hard governance boundaries** (never crossed autonomously):
+
 - No clinical triage or prioritisation
 - No waiting-list changes without staff approval
 - No DNA risk-scoring of individual patients
@@ -75,8 +76,8 @@ C4Container
   Person(staff, "Booking Team Staff")
 
   System_Boundary(guardian, "Appointment Guardian") {
-    Container(frontend, "Staff Dashboard", "Static HTML/JS/CSS\nnginx", "Two-tab queue UI; appointment detail modal; simulate-reply for Phase 1 testing")
-    Container(backend, "Guardian API", "Node.js / Express\nTypeScript / tsx", "REST API; appointment scheduler; FHIR client; MCP session manager")
+    Container(frontend, "Staff Dashboard", "Static HTML/JS/CSS\nnginx", "Two-tab queue UI; appointment detail modal; simulate-reply removed in Phase 2")
+    Container(backend, "Guardian API", "Node.js / Express\nTypeScript / tsx", "REST API; appointment scheduler; FHIR client; Twilio client [Phase 2]; MCP session manager")
     Container(mcp, "MCP Server", "Node.js\n@modelcontextprotocol/sdk", "Stdio transport; 5 LLM tools: generate reminder, generate recovery, parse response, classify barrier, health check")
     ContainerDb(db, "SQLite Database", "sql.js WASM\nPVC-backed file", "appointments, messages, tasks, audit_log, slots")
   }
@@ -84,6 +85,7 @@ C4Container
   System_Ext(fhir, "HAPI FHIR R4")
   System_Ext(ollama, "Ollama llama3.1:8b")
   System_Ext(n8n, "n8n")
+  System_Ext(twilio, "Twilio WhatsApp API\n[Phase 2]", "Outbound: REST API\nInbound: webhook POST to /api/webhook/twilio via ngrok")
 
   Rel(staff, frontend, "Uses", "HTTPS")
   Rel(frontend, backend, "API calls", "HTTPS / JSON")
@@ -92,6 +94,8 @@ C4Container
   Rel(backend, fhir, "Read/write appointments", "FHIR R4 REST")
   Rel(backend, db, "Reads/writes all state", "sql.js in-process")
   Rel(backend, n8n, "Escalation webhook", "HTTP POST")
+  Rel(backend, twilio, "Sends WhatsApp reminders [Phase 2]", "HTTPS REST")
+  Rel(twilio, backend, "Inbound patient replies [Phase 2]", "HTTPS POST /api/webhook/twilio")
 ```
 
 ---
@@ -106,24 +110,32 @@ C4Component
 
   Container_Boundary(backend, "Guardian API") {
     Component(server, "server.ts", "Express Application\nFactory + startup", "Creates app, wires scheduler, connects MCP, serves HTTP")
-    Component(scheduler, "AppointmentScheduler", "setInterval loop", "Polls FHIR; imports appointments; generates reminder text; detects non-response")
-    Component(fhirClient, "FhirClient", "axios FHIR wrapper", "GET upcoming appointments (+include=patient); PATCH status write-back; GET slots")
+    Component(scheduler, "AppointmentScheduler", "setInterval loop", "Phase 1: polls FHIR, generates reminder text. Phase 2: also sends WhatsApp via TwilioClient; detects non-response")
+    Component(fhirClient, "FhirClient", "axios FHIR wrapper", "GET upcoming appointments (+include=patient, _count=200); PATCH status write-back; GET slots")
+    Component(twilioClient, "TwilioClient [Phase 2]", "axios + node:crypto", "sendWhatsApp(to, body); static verifySignature(authToken, sig, url, params) — HMAC-SHA1 timing-safe compare")
     Component(mcpSession, "MCPSessionManager", "MCP Client", "Stdio transport to MCP server; proxy methods: generateReminderMessage, parsePatientResponse, classifyBarrier, generateRecoveryMessage")
     Component(session, "appointment-session.ts", "Pure State Machine", "transition(current, event) → next | null; isTerminalState; canReceivePatientReply")
     Component(db, "db.ts", "sql.js WASM SQLite", "Schema init; CRUD for 5 tables; persists to PVC file after every write")
-    Component(routeAppts, "routes/appointments.ts", "Express Router", "GET /queue; GET /:id; POST /confirm|cancel|dna|simulate-reply")
+    Component(routeAppts, "routes/appointments.ts", "Express Router", "GET /appointments; GET /:id; POST /confirm|cancel|dna. simulate-reply removed in Phase 2")
+    Component(routeWebhook, "routes/webhook.ts [Phase 2]", "Express Router", "POST /api/webhook/twilio — signature verify, intent parse, state transition, ack message")
     Component(routeStatus, "routes/status.ts", "Express Router", "GET /status — health of MCP, Ollama, FHIR, DB")
   }
 
   Rel(server, scheduler, "starts/stops")
   Rel(server, routeAppts, "mounts at /api/appointments")
+  Rel(server, routeWebhook, "mounts at /api/webhook [Phase 2]")
   Rel(server, routeStatus, "mounts at /api/status")
   Rel(scheduler, fhirClient, "getUpcomingAppointments")
   Rel(scheduler, mcpSession, "generateReminderMessage")
+  Rel(scheduler, twilioClient, "sendWhatsApp [Phase 2]")
   Rel(scheduler, db, "insertAppointment; updateStatus; insertMessage; insertAuditEvent")
   Rel(routeAppts, session, "transition()")
   Rel(routeAppts, db, "getAppointment; updateStatus; insertTask; insertAuditEvent")
   Rel(routeAppts, fhirClient, "updateAppointmentStatus (write-back)")
+  Rel(routeWebhook, twilioClient, "verifySignature; sendWhatsApp ack [Phase 2]")
+  Rel(routeWebhook, session, "transition() [Phase 2]")
+  Rel(routeWebhook, db, "lookupByPhone; updateStatus; insertMessage; insertAuditEvent [Phase 2]")
+  Rel(routeWebhook, fhirClient, "updateAppointmentStatus write-back [Phase 2]")
   Rel(routeStatus, mcpSession, "healthCheck")
   Rel(routeStatus, fhirClient, "healthCheck")
   Rel(routeStatus, db, "getDbFileSizeBytes")
@@ -204,7 +216,7 @@ The core domain is an **Appointment** moving through a lifecycle driven by patie
 │    │                                                                │
 │    ├─ FhirClient.getUpcomingAppointments(7)                        │
 │    │    GET /fhir/Appointment?status=booked&date=ge+7d&date=le+14d │
-│    │    &_include=Appointment:patient                               │
+│    │    &_include=Appointment:patient&_count=200                    │
 │    │                                                                │
 │    ├─ for each new appointment:                                     │
 │    │    insertAppointment(SCHEDULED)                                │
@@ -238,18 +250,92 @@ POST /api/appointments/:id/confirm
 
 #### Simulate-reply loop (Phase 1 — replaces Twilio webhook)
 
+`simulate-reply` works from `REMINDER_QUEUED` as well as `AWAITING_RESPONSE`. If the appointment is in `REMINDER_QUEUED`, the route auto-advances it to `AWAITING_RESPONSE` first (simulating the reminder being sent), then applies the patient intent. This gives a realistic three-event audit trail without requiring a manual pre-step.
+
 ```
-Staff clicks "Simulate: Help" on appointment card
+Staff clicks "Simulate: Help" on REMINDER_QUEUED appointment card
         │
         ▼
 POST /api/appointments/:id/simulate-reply  {intent: "help"}
         │
-        ├─ canReceivePatientReply(status)?            → 409 if not
+        ├─ if status == REMINDER_QUEUED:
+        │    updateAppointmentStatus(AWAITING_RESPONSE)
+        │    insertAuditEvent(REMINDER_SENT, simulate)          ← auto-advance
+        │
+        ├─ canReceivePatientReply(AWAITING_RESPONSE)?           → 409 if still not
         ├─ transition(AWAITING_RESPONSE, TASK_CREATED) → TASK_OPEN
         ├─ updateAppointmentStatus(TASK_OPEN)
         ├─ insertTask({task_type: 'barrier_support', routing_target: 'navigator'})
         └─ insertAuditEvent(TASK_OPEN, staff_simulation)
+
+Resulting audit trail:
+  REMINDER_QUEUED  | scheduler
+  REMINDER_SENT    | simulate
+  TASK_OPEN        | staff_simulation
 ```
+
+#### Phase 2 — Scheduler outbound flow
+
+In Phase 2, `importAppointments()` is renamed `importAndSendReminders()`. After LLM text generation, the scheduler sends the message via Twilio before updating status:
+
+```text
+AppointmentScheduler.importAndSendReminders() [Phase 2]
+    │
+    ├─ FhirClient.getUpcomingAppointments(7)
+    │
+    ├─ for each new appointment:
+    │    insertAppointment(SCHEDULED)
+    │    MCPSession.generateReminderMessage(context, language)
+    │    updateAppointmentStatus(REMINDER_QUEUED, reminderText)    ← text stored
+    │    TwilioClient.sendWhatsApp(patientPhone, reminderText)     ← sent
+    │    updateAppointmentStatus(AWAITING_RESPONSE)                ← awaiting reply
+    │    insertMessage(outbound, whatsapp, reminderText)
+    │    insertAuditEvent(AWAITING_RESPONSE, scheduler)
+    │
+    └─ detectNonResponse() (unchanged)
+```
+
+#### Phase 2 — Inbound webhook flow
+
+```text
+Patient replies "1" on WhatsApp
+         │
+         ▼
+POST /api/webhook/twilio  {From, Body, ...Twilio params}
+         │
+         ├─ TwilioClient.verifySignature(authToken, X-Twilio-Signature, url, params)
+         │    → 403 if invalid (prevents spoofed requests)
+         │
+         ├─ Normalise phone: strip "whatsapp:" prefix
+         ├─ getAppointmentByPhone(phone)
+         │    not found → sendWhatsApp(from, "not recognised") → 200
+         │
+         ├─ canReceivePatientReply(status)?
+         │    false → sendWhatsApp(from, "already recorded") → 200
+         │
+         ├─ insertMessage(inbound, whatsapp, body)
+         │
+         ├─ Rule-based intent:
+         │    /^1$|yes|confirm/i     → "confirm"
+         │    /^2$|no|cancel/i       → "cancel"
+         │    /^3$|change|reschedule/i → "change"
+         │    /^4$|help|can.?t/i     → "help"
+         │    else                   → "unknown"
+         │
+         ├─ unknown → sendWhatsApp(from, re-prompt) → 200 (no state change)
+         │
+         ├─ eventMap: confirm→CONFIRMED, cancel→CANCELLED,
+         │            change→CHANGE_REQUESTED, help→TASK_CREATED
+         ├─ transition(currentStatus, event) → newStatus
+         ├─ updateAppointmentStatus(newStatus)
+         ├─ [if help] insertTask(barrier_support, navigator)
+         ├─ FhirClient.updateAppointmentStatus(fhirId, ...)  [async, non-blocking]
+         ├─ sendWhatsApp(from, ackMessage[intent])
+         ├─ insertAuditEvent(newStatus, twilio_webhook)
+         └─ HTTP 200  ← always; 5xx causes Twilio retry loops
+```
+
+**Twilio signature verification** uses HMAC-SHA1 over the sorted POST parameters appended to the full URL, compared with `crypto.timingSafeEqual` to prevent timing attacks.
 
 ---
 
@@ -269,9 +355,11 @@ appointment-guardian/
 │   │       ├── appointment-scheduler.ts ← setInterval poller
 │   │       ├── fhir-client.ts     ← axios FHIR R4 wrapper
 │   │       ├── mcp-session.ts     ← MCP client + proxy methods
+│   │       ├── twilio-client.ts   ← WhatsApp send + HMAC-SHA1 signature verify [Phase 2]
 │   │       ├── routes/
 │   │       │   ├── appointments.ts ← /api/appointments/*
-│   │       │   └── status.ts      ← /api/status
+│   │       │   ├── status.ts      ← /api/status
+│   │       │   └── webhook.ts     ← /api/webhook/twilio [Phase 2]
 │   │       └── __tests__/
 │   │           ├── appointment-session.test.ts
 │   │           ├── db.test.ts
@@ -304,7 +392,8 @@ appointment-guardian/
 │   └── n8n-stack.yaml
 │
 ├── scripts/
-│   └── seed-fhir.ts               ← 75 synthetic FHIR R4 patients + appointments
+│   ├── seed-fhir.ts               ← 75 synthetic FHIR R4 patients + appointments (requires Node.js/tsx)
+│   └── seed-fhir.sh               ← bash equivalent — requires only curl + bash 4+; no Node.js
 │
 ├── Dockerfile.backend
 ├── Dockerfile.frontend
@@ -313,6 +402,7 @@ appointment-guardian/
 ```
 
 **Key module coupling rules:**
+
 - `appointment-session.ts` has no imports from the rest of the backend — it only imports the `AppointmentStatus` type from `db.ts`
 - Routes never import the scheduler; the scheduler never imports routes
 - `db.ts` has no knowledge of Express or MCP
@@ -322,7 +412,7 @@ appointment-guardian/
 
 ### Physical View — Deployment
 
-#### Target: MicroK8s cluster on NUC (`192.168.1.80`)
+#### Target: MicroK8s cluster on NUC (`192.168.1.80`) — Phase 1 live since 2026-07-18
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -362,16 +452,21 @@ appointment-guardian/
 │                                                                         │
 │  Registry: localhost:32000 (MicroK8s built-in)                         │
 │  MetalLB:  192.168.1.54                                                 │
+│  Ingress:  ingressClassName: public  (MicroK8s uses "public", not       │
+│            "nginx")                                                     │
 └─────────────────────────────────────────────────────────────────────────┘
 
 Developer machine ──[ guardian.local ]──► MetalLB ──► NGINX Ingress
                                                          /api → Backend :3001
                                                          /    → Frontend :80
+
+[Phase 2 addition]
+Twilio ──HTTPS──► ngrok public URL ──► MetalLB ──► /api/webhook/twilio → Backend :3001
 ```
 
 #### Network flows
 
-```
+```text
 [Browser]──HTTPS──►[guardian.local/]────────────────►[Frontend :80]
 [Browser]──HTTPS──►[guardian.local/api/*]────────────►[Backend :3001]
                                                               │
@@ -391,7 +486,7 @@ The MCP server runs as a **child process** of the backend (stdio transport), not
 
 #### UC-1: Upcoming appointment imported and reminder queued
 
-```
+```text
 1. Scheduler polls FHIR every hour
 2. Finds 3 new booked appointments in the 7–14 day window
 3. For each: inserts SCHEDULED → calls generateReminderMessage (LLM)
@@ -401,7 +496,7 @@ The MCP server runs as a **child process** of the backend (stdio transport), not
 
 #### UC-2: Staff confirms appointment
 
-```
+```text
 1. Staff clicks Confirm on a REMINDER_QUEUED appointment
 2. POST /api/appointments/:id/confirm
 3. Status → CONFIRMED, FHIR write-back (fulfilled), audit log
@@ -410,19 +505,21 @@ The MCP server runs as a **child process** of the backend (stdio transport), not
 
 #### UC-3: Patient reports a barrier (Phase 1 simulation)
 
-```
+```text
 1. Staff clicks "Simulate: Help" on REMINDER_QUEUED appointment
 2. POST /api/appointments/:id/simulate-reply {intent:"help"}
-3. transition(REMINDER_QUEUED, TASK_CREATED) — wait, this won't work from REMINDER_QUEUED
-   Actually: appointment must first be in AWAITING_RESPONSE
-   simulate-reply calls canReceivePatientReply first and returns 409 otherwise
-4. Status → TASK_OPEN, task created with routing_target=navigator
-5. Care navigator sees task in Queue tab
+3. Route detects status == REMINDER_QUEUED; auto-advances:
+     updateAppointmentStatus(AWAITING_RESPONSE)
+     insertAuditEvent(REMINDER_SENT, simulate)
+4. transition(AWAITING_RESPONSE, TASK_CREATED) → TASK_OPEN
+5. Status → TASK_OPEN, task created with routing_target=navigator
+6. Care navigator sees task in Queue tab
+Audit trail: REMINDER_QUEUED | REMINDER_SENT | TASK_OPEN
 ```
 
 #### UC-4: Non-response escalation
 
-```
+```text
 1. Scheduler's detectNonResponse() runs every poll cycle
 2. Finds appointments in AWAITING_RESPONSE older than 48h
 3. Status → NON_RESPONSE
@@ -436,7 +533,7 @@ The MCP server runs as a **child process** of the backend (stdio transport), not
 
 ### Entity-Relationship Diagram
 
-```
+```text
 appointments
   PK id              UUID
      fhir_id         TEXT (UNIQUE)
@@ -488,7 +585,7 @@ slots
 ### Appointment status values and descriptions
 
 | Status | Description |
-|--------|-------------|
+| ------ | ----------- |
 | `SCHEDULED` | Imported from FHIR, no reminder generated yet |
 | `REMINDER_QUEUED` | LLM reminder text generated, not yet sent (Phase 1 end-state) |
 | `REMINDER_SENT` | Message dispatched to patient via Twilio (Phase 2) |
@@ -506,7 +603,7 @@ slots
 
 ## State Machine Reference
 
-```
+```text
                        ┌──────────────┐
                        │  SCHEDULED   │
                        └──────┬───────┘
@@ -557,7 +654,7 @@ Staff can force-confirm or force-cancel from certain non-terminal states (see `a
 ## Technology Stack
 
 | Layer | Technology | Rationale |
-|-------|-----------|-----------|
+| ----- | ---------- | --------- |
 | Language | TypeScript 5 + tsx | Type safety; fast iteration without a build step |
 | Backend runtime | Node.js 20 LTS | Single-threaded; well-suited to I/O-bound agentic tasks |
 | HTTP framework | Express 4 | Minimal; factory pattern enables clean testing |
@@ -589,7 +686,8 @@ The JigsawFlux constraint requires MVPs deployable without a heavy engineering b
 **Decision**  
 Use `sql.js` (SQLite compiled to WebAssembly) running in-process in the Node.js backend. The database file is persisted to a Kubernetes PersistentVolumeClaim on every write via a synchronous `persist()` call.
 
-**Consequences**
+#### Consequences
+
 - (+) No additional pod or service; single binary includes the database
 - (+) Works completely offline; no network timeout risks
 - (+) Trivial backup: copy the `.db` file from the PVC
@@ -612,7 +710,8 @@ The backend needs to call LLM inference for four distinct tasks (generate remind
 **Decision**  
 Integrate via the **Model Context Protocol (MCP)** with a stdio transport. The MCP server runs as a child process of the backend. The `ILLMProvider` abstraction inside the MCP server means the LLM backend is switchable via environment variable without changing the tool contracts.
 
-**Consequences**
+#### Consequences
+
 - (+) Provider-agnostic — `LLM_PROVIDER=anthropic` works with zero code changes
 - (+) Tool contracts are explicit JSON schema; versioned independently of the backend
 - (+) MCP is an open standard with growing tooling ecosystem
@@ -634,7 +733,8 @@ Appointment state must never be mutated in ways that violate the clinical govern
 **Decision**  
 Implement `appointment-session.ts` as a **pure function** `transition(current, event) → AppointmentStatus | null`. A `null` return means the transition is not permitted; routes return HTTP 409. There is no mutable in-memory session map. All state is in SQLite.
 
-**Consequences**
+#### Consequences
+
 - (+) All valid state transitions are documented in one place and trivially testable
 - (+) Routes cannot make arbitrary status changes — they must call `transition()` first
 - (+) Adding new transitions requires editing one file; tests immediately catch regressions
@@ -653,7 +753,8 @@ Setting up a Twilio WhatsApp sandbox requires ngrok (to expose the NUC's private
 **Decision**  
 Phase 1 ships with a `POST /api/appointments/:id/simulate-reply` endpoint. Staff trigger simulated patient replies (`confirm | cancel | change | help`) from the dashboard. This runs the full state machine, FHIR write-back, and audit log path. Twilio is a Phase 2 drop-in: add `TwilioClient` and `webhookRouter`; remove `simulate-reply`; no other architecture changes.
 
-**Consequences**
+#### Consequences
+
 - (+) Full agentic loop testable without any external accounts
 - (+) Demonstrates the LLM-generated reminder text in the dashboard UI immediately
 - (-) Cannot test real patient message variability until Phase 2
@@ -672,9 +773,10 @@ Two options for appointment data: connect to a real NHS system API (GP Connect, 
 **Decision**  
 Use a local `hapiproject/hapi:latest` FHIR R4 server seeded with 75 synthetic appointments. The `FhirClient` abstraction means the base URL is the only change needed when connecting to a real system later.
 
-**Consequences**
+#### Consequences
+
 - (+) Zero governance overhead for the pilot
-- (+) Fully controllable test data via `scripts/seed-fhir.ts`
+- (+) Fully controllable test data via `scripts/seed-fhir.ts` (Node.js) or `scripts/seed-fhir.sh` (bash/curl only — runs directly on the NUC without installing Node.js)
 - (+) FHIR R4 schema is identical to what a real NHS system would expose
 - (-) No real patient data to validate LLM reminder quality
 - (-) Switching to a real system requires DPIA, DCB0129/DCB0160, and IG approval
@@ -692,7 +794,8 @@ When staff confirm or cancel an appointment, the Guardian updates the FHIR recor
 **Decision**  
 FHIR write-back is **fire-and-forget** — it runs asynchronously with `.catch(err => console.warn(...))`. The Guardian's own state (SQLite) is updated immediately and is the source of truth for the agentic loop. The audit log records the Guardian's action regardless of FHIR write outcome.
 
-**Consequences**
+#### Consequences
+
 - (+) Guardian state is never stuck waiting for FHIR availability
 - (+) All Guardian actions are auditable independently of FHIR
 - (-) FHIR can be transiently out of sync with the Guardian; reconciliation is a future concern
@@ -711,10 +814,91 @@ The staff dashboard is a simple two-tab queue view with a detail modal. It is se
 **Decision**  
 Use vanilla HTML + CSS + JavaScript. No build step, no framework, no bundler. The frontend is a PWA shell (`manifest.json` + `sw.js`) for potential future offline use.
 
-**Consequences**
+#### Consequences
+
 - (+) No npm build step in the Dockerfile; `COPY public/ /usr/share/nginx/html/` is the entire frontend build
 - (+) Any staff member with browser devtools can inspect and debug
 - (+) Works as a static file served from any web server
 - (-) No TypeScript in the frontend — runtime errors are not caught at compile time
 - (-) As the UI grows, lack of a component model will require discipline
 - **Revisit at Phase 3** when the Tasks and Slots tabs are added — React/Svelte becomes justified at that complexity level
+
+---
+
+### ADR-008: imagePullPolicy Always for backend; SPRING_MAIN_ALLOW_CIRCULAR_REFERENCES for HAPI FHIR
+
+**Date:** 2026-07  
+**Status:** Accepted
+
+**Context**  
+Two deployment-specific issues were discovered during first deployment on MicroK8s:
+
+1. The backend k8s manifest used `imagePullPolicy: IfNotPresent`. With the MicroK8s built-in registry (`localhost:32000`) and a fixed `:latest` tag, rolling restarts after a rebuild did not pull the updated image — the node used the locally cached layer.
+
+2. HAPI FHIR (`hapiproject/hapi:latest`) enters `CrashLoopBackOff` on startup due to a Spring Boot circular bean dependency introduced in recent HAPI versions.
+
+#### Decisions
+
+1. Set `imagePullPolicy: Always` on the backend deployment. This ensures every pod restart fetches the current digest from the registry, which is the correct behaviour for a development cluster using a mutable `:latest` tag.
+2. Add `SPRING_MAIN_ALLOW_CIRCULAR_REFERENCES=true` to the HAPI FHIR deployment environment. This is the standard workaround for the known HAPI circular dependency; it has no effect on FHIR server behaviour.
+
+#### Consequences
+
+- (+) `microk8s kubectl rollout restart` reliably picks up new backend images without a pod delete
+- (+) HAPI FHIR starts cleanly on first apply
+- (-) `imagePullPolicy: Always` adds a registry round-trip on every pod start (~100ms on LAN); acceptable in a single-node dev cluster
+- **Note for production:** switch back to `imagePullPolicy: IfNotPresent` with versioned image tags (not `:latest`) for production to avoid accidental drift
+
+---
+
+### ADR-009: Rule-based intent parsing in Phase 2; LLM parsing deferred to Phase 3
+
+**Date:** 2026-07 (planned)  
+**Status:** Proposed
+
+**Context**  
+When a patient replies to a WhatsApp reminder, the system must classify their message into one of four intents: confirm, cancel, change, help. Two approaches are available:
+
+- **Rule-based regex matching** — fast, deterministic, zero latency; handles the common cases (`1`, `yes`, `confirm`, etc.) that NHS patients are guided toward by the structured prompt
+- **LLM intent parsing** — handles free-text replies, multi-language nuance, ambiguous phrasings; 3–8 seconds per call; requires Ollama reachability at reply time
+
+**Decision**  
+Phase 2 uses rule-based intent parsing. The reminder message ends with a numbered prompt (`1=Confirm 2=Cancel 3=Change date 4=Need help`), so the vast majority of replies will be single digits. The regex patterns cover the most common natural-language synonyms. Unknown responses send a re-prompt with the numbered list.
+
+Phase 3 replaces the regex block with `mcp.parsePatientResponse(body)` — the MCP tool and `OllamaAdapter` method are already implemented; only the webhook route changes.
+
+#### Consequences
+
+- (+) Phase 2 webhook response time is sub-millisecond for intent classification
+- (+) Zero dependency on Ollama being reachable at reply time
+- (+) The transition to Phase 3 is a single-file change in `routes/webhook.ts`
+- (-) Cannot handle free-text replies in Phase 2 (patients who ignore the prompt get a re-prompt)
+- (-) Non-English replies are not classified in Phase 2 (deferred to Phase 3)
+
+---
+
+### ADR-010: ngrok for Phase 2 webhook exposure; not required for Phase 1 or Phase 3+
+
+**Date:** 2026-07 (planned)  
+**Status:** Proposed
+
+**Context**  
+The NUC runs on a private home-lab network (`192.168.1.x`). Twilio must deliver inbound WhatsApp replies to a publicly reachable HTTPS endpoint. Options:
+
+1. **ngrok** — tunnels a public HTTPS URL to the local cluster; free tier available; requires an auth token
+2. **Port-forward on router** — exposes the NUC's MetalLB IP directly; requires a static public IP and router configuration; security risk
+3. **Cloud reverse proxy** (Cloudflare Tunnel, etc.) — persistent, no auth token needed; more complex setup
+4. **Move to cloud** — defeats the JigsawFlux offline/low-cost constraint
+
+**Decision**  
+Use ngrok for Phase 2 (sandbox/pilot). ngrok is installed on the NUC as a system service, tunnelling to the MetalLB address. The public URL is set in `TWILIO_WEBHOOK_URL` and the Twilio Console sandbox config.
+
+ngrok is not needed for Phase 1 (no inbound webhook) or Phase 3+ (same ngrok tunnel continues). If the pilot moves to a production ISP with a static IP, ngrok can be replaced with direct port-forwarding or Cloudflare Tunnel.
+
+#### Consequences
+
+- (+) Phase 2 is operational within an hour of obtaining a Twilio sandbox account
+- (+) No router or firewall changes needed
+- (+) Twilio signature verification (`X-Twilio-Signature`) protects the endpoint regardless of how it is exposed
+- (-) ngrok free tier generates a new URL on each restart; `TWILIO_WEBHOOK_URL` and the Twilio Console config must be updated on each ngrok restart
+- **Mitigation:** run ngrok as a systemd service with a fixed authtoken; consider paid ngrok plan for a stable subdomain in a longer pilot

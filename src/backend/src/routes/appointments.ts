@@ -105,9 +105,18 @@ export function appointmentsRouter(
     const appt = getAppointment(req.params.id);
     if (!appt) return res.status(404).json({ error: 'Appointment not found' });
 
-    if (!canReceivePatientReply(appt.status)) {
+    // Phase 1: if reminder is queued but not yet "sent", auto-advance to AWAITING_RESPONSE
+    // to simulate the full flow (REMINDER_QUEUED → AWAITING_RESPONSE → patient reply)
+    let currentStatus = appt.status;
+    if (currentStatus === 'REMINDER_QUEUED') {
+      updateAppointmentStatus(appt.id, 'AWAITING_RESPONSE');
+      insertAuditEvent({ appointment_id: appt.id, event_type: 'REMINDER_SENT', actor: 'simulate', payload_json: '{"note":"auto-advanced for Phase 1 demo"}' });
+      currentStatus = 'AWAITING_RESPONSE';
+    }
+
+    if (!canReceivePatientReply(currentStatus)) {
       return res.status(409).json({
-        error: `Appointment in status ${appt.status} cannot receive a simulated reply`,
+        error: `Appointment in status ${currentStatus} cannot receive a simulated reply`,
       });
     }
 
@@ -119,7 +128,7 @@ export function appointmentsRouter(
     };
 
     const event = eventMap[intent];
-    const newStatus = transition(appt.status, event);
+    const newStatus = transition(currentStatus, event);
 
     if (!newStatus) {
       return res.status(409).json({

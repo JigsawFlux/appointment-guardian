@@ -64,7 +64,7 @@ days_from_now() {
 }
 
 test_phone() {
-  printf "+1500555%04d" $(( $1 + 1 ))
+  printf "+447700%06d" $(( $1 + 1 ))
 }
 
 fhir_get() {
