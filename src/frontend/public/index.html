@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Appointment Guardian</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <span class="logo">Appointment Guardian</span>
+      <span class="version">NHS Outpatient Recovery</span>
+    </div>
+    <div class="header-right">
+      <span class="sync-dot" id="syncDot"></span>
+      <span class="sync-label" id="syncLabel">…</span>
+    </div>
+  </header>
+
+  <nav class="tab-nav" role="tablist">
+    <button class="tab-btn active" data-tab="queue" role="tab" aria-selected="true">
+      Queue
+      <span class="badge" id="queueBadge" hidden>0</span>
+    </button>
+    <button class="tab-btn" data-tab="all" role="tab" aria-selected="false">
+      All Appointments
+    </button>
+  </nav>
+
+  <!-- ── Queue tab ─────────────────────────────────────────────────────────── -->
+  <section id="tab-queue" class="tab-panel active" role="tabpanel">
+    <div class="panel-header">
+      <h2>Action Queue</h2>
+      <button class="btn-secondary" id="refreshQueue">Refresh</button>
+    </div>
+    <div id="queueContent" class="content-area">
+      <p class="empty-state">Loading…</p>
+    </div>
+  </section>
+
+  <!-- ── All appointments tab ───────────────────────────────────────────────── -->
+  <section id="tab-all" class="tab-panel" role="tabpanel" hidden>
+    <div class="panel-header">
+      <h2>All Appointments</h2>
+      <div class="filter-row">
+        <select id="statusFilter" class="filter-select">
+          <option value="">All statuses</option>
+          <option value="SCHEDULED">Scheduled</option>
+          <option value="REMINDER_QUEUED">Reminder Queued</option>
+          <option value="AWAITING_RESPONSE">Awaiting Response</option>
+          <option value="CONFIRMED">Confirmed</option>
+          <option value="CANCELLED">Cancelled</option>
+          <option value="CHANGE_REQUESTED">Change Requested</option>
+          <option value="HELP_REQUESTED">Help Requested</option>
+          <option value="NON_RESPONSE">Non-Response</option>
+          <option value="TASK_OPEN">Task Open</option>
+          <option value="DNA">DNA</option>
+          <option value="RECOVERED">Recovered</option>
+        </select>
+        <button class="btn-secondary" id="refreshAll">Refresh</button>
+      </div>
+    </div>
+    <div id="allContent" class="content-area">
+      <p class="empty-state">Loading…</p>
+    </div>
+  </section>
+
+  <!-- ── Appointment detail modal ───────────────────────────────────────────── -->
+  <div id="detailModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="modalTitle">Appointment Detail</h3>
+        <button class="modal-close" id="modalClose" aria-label="Close">&times;</button>
+      </div>
+      <div id="modalContent" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden role="alert" aria-live="assertive"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

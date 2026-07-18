@@ -1,0 +1,16 @@
+{
+  "name": "Appointment Guardian",
+  "short_name": "Guardian",
+  "description": "NHS Outpatient Appointment Recovery",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#005EB8",
+  "theme_color": "#005EB8",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

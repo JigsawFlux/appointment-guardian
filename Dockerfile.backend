@@ -1,0 +1,20 @@
+FROM node:20-alpine
+WORKDIR /app
+
+# Install MCP server dependencies
+COPY src/mcp-server/package*.json ./mcp-server/
+RUN cd mcp-server && npm ci
+
+# Install backend dependencies (includes tsx devDep — needed for runtime TS)
+COPY src/backend/package*.json ./
+RUN npm ci
+
+# Copy TypeScript sources
+COPY src/mcp-server/src/ ./mcp-server/src/
+COPY src/backend/src/ ./src/
+
+ENV MCP_SERVER_PATH=/app/mcp-server/src/server.ts
+ENV NODE_ENV=production
+
+EXPOSE 3001
+CMD ["node_modules/.bin/tsx", "src/server.ts"]

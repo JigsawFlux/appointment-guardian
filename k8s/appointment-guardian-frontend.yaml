@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appointment-guardian-frontend
+  namespace: appointment-guardian
+  labels:
+    app: appointment-guardian-frontend
+    component: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: appointment-guardian-frontend
+  template:
+    metadata:
+      labels:
+        app: appointment-guardian-frontend
+        component: frontend
+    spec:
+      containers:
+      - name: frontend
+        image: localhost:32000/appointment-guardian-frontend:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 80
+          name: http
+        volumeMounts:
+        - name: nginx-config
+          mountPath: /etc/nginx/conf.d
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 30
+      volumes:
+      - name: nginx-config
+        configMap:
+          name: appointment-guardian-nginx-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: appointment-guardian-frontend
+  namespace: appointment-guardian
+  labels:
+    app: appointment-guardian-frontend
+    component: frontend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+    name: http
+  selector:
+    app: appointment-guardian-frontend
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: appointment-guardian-nginx-config
+  namespace: appointment-guardian
+data:
+  default.conf: |
+    server {
+        listen 80;
+        server_name _;
+
+        root /usr/share/nginx/html;
+        index index.html;
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+
+        gzip on;
+        gzip_types text/plain text/css application/javascript application/json;
+        gzip_min_length 1000;
+
+        add_header Cache-Control "public, max-age=3600";
+        add_header X-Frame-Options DENY;
+        add_header X-Content-Type-Options nosniff;
+    }

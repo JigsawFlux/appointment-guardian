@@ -1,0 +1,180 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appointment-guardian-api
+  namespace: appointment-guardian
+  labels:
+    app: appointment-guardian-api
+    component: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: appointment-guardian-api
+  template:
+    metadata:
+      labels:
+        app: appointment-guardian-api
+        component: backend
+    spec:
+      containers:
+      - name: api
+        image: localhost:32000/appointment-guardian-backend:latest
+        imagePullPolicy: IfNotPresent
+        workingDir: /app
+        command: ["node_modules/.bin/tsx", "src/server.ts"]
+        ports:
+        - containerPort: 3001
+          name: http
+        env:
+        - name: NODE_ENV
+          value: "production"
+        - name: PORT
+          value: "3001"
+        # ── LLM provider ──────────────────────────────────────────────────────
+        - name: LLM_PROVIDER
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: LLM_PROVIDER
+        - name: LLM_BASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: LLM_BASE_URL
+        - name: LLM_MODEL
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: LLM_MODEL
+        - name: LLM_TIMEOUT
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: LLM_TIMEOUT
+        - name: LLM_RISK_TIMEOUT
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: LLM_RISK_TIMEOUT
+        - name: LLM_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: appointment-guardian-secrets
+              key: LLM_API_KEY
+              optional: true
+        # ── App config ────────────────────────────────────────────────────────
+        - name: GUARDIAN_DB_PATH
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: GUARDIAN_DB_PATH
+        - name: MCP_SERVER_PATH
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: MCP_SERVER_PATH
+        - name: HAPI_FHIR_BASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: HAPI_FHIR_BASE_URL
+        - name: REMINDER_POLL_INTERVAL_MS
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: REMINDER_POLL_INTERVAL_MS
+        - name: NON_RESPONSE_HOURS
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: NON_RESPONSE_HOURS
+        - name: N8N_ESCALATION_WEBHOOK_URL
+          valueFrom:
+            configMapKeyRef:
+              name: appointment-guardian-config
+              key: N8N_ESCALATION_WEBHOOK_URL
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /api/status
+            port: 3001
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /api/status
+            port: 3001
+          initialDelaySeconds: 10
+          periodSeconds: 10
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: appointment-guardian-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: appointment-guardian-api
+  namespace: appointment-guardian
+  labels:
+    app: appointment-guardian-api
+    component: backend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 3001
+    targetPort: 3001
+    name: http
+  selector:
+    app: appointment-guardian-api
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: appointment-guardian-db
+  namespace: appointment-guardian
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: microk8s-hostpath
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: appointment-guardian-secrets
+  namespace: appointment-guardian
+type: Opaque
+stringData:
+  LLM_API_KEY: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: appointment-guardian-config
+  namespace: appointment-guardian
+data:
+  LLM_PROVIDER: "ollama"
+  LLM_BASE_URL: "http://ollama-service.ollama.svc.cluster.local:11434"
+  LLM_MODEL: "llama3.1:8b"
+  LLM_TIMEOUT: "30000"
+  LLM_RISK_TIMEOUT: "120000"
+  GUARDIAN_DB_PATH: "/data/appointment-guardian.db"
+  MCP_SERVER_PATH: "/app/mcp-server/src/server.ts"
+  HAPI_FHIR_BASE_URL: "http://hapi-fhir.appointment-guardian.svc.cluster.local:8080/fhir"
+  REMINDER_POLL_INTERVAL_MS: "3600000"
+  NON_RESPONSE_HOURS: "48"
+  N8N_ESCALATION_WEBHOOK_URL: ""

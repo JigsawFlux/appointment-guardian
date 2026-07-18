@@ -1,0 +1,3 @@
+FROM nginx:alpine
+COPY src/frontend/public/ /usr/share/nginx/html/
+EXPOSE 80

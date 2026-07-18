@@ -1,0 +1,9 @@
+.git
+node_modules
+*/node_modules
+.env
+.env.local
+.env.*.local
+src/backend/src/__tests__
+src/mcp-server/src/__tests__
+*.md
