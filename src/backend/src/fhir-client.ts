@@ -64,6 +64,7 @@ export class FhirClient {
             status: 'booked',
             date: [`ge${fromStr}`, `le${toStr}`],
             _include: 'Appointment:patient',
+            _count: '200',
           },
           timeout: this.timeoutMs,
           paramsSerializer: (params) => {
